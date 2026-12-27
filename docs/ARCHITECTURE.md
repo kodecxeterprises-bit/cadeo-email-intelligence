@@ -38,6 +38,21 @@ Verification stages remain separate:
 - Settings: data location, retention, privacy controls and diagnostics.
 - Audit trail: local record of imports, edits, verification runs and exports.
 
+## Reference-informed capability requirements
+
+The reference-product inspection supports treating these as distinct capabilities in the clean-room design. These are product requirements, not copied implementation:
+
+- **Provider/domain classification:** maintain an independently sourced, versioned provider catalog. Keep consumer providers, business-hosted domains, hosting/mail platforms and unknown domains distinct.
+- **DNS evidence:** store MX and optional NS observations separately, including resolver errors, timestamps and cache expiry.
+- **Webmail platform evidence:** if included, make HTTP-based platform fingerprinting an explicit, opt-in stage. Limit it to public endpoints, conservative request rates and clear evidence labels. A platform fingerprint is not proof that a particular mailbox exists.
+- **Job controls:** support bounded worker concurrency, visible progress, pause/resume and cancellation. Ensure pause and cancellation are cooperative and do not corrupt local records.
+- **Local cache:** cache repeatable DNS/provider observations in SQLite with expiry and a clear-cache control.
+- **Category exports:** allow users to filter and export records by transparent classifications, while retaining the original imported value and reason/evidence for each classification.
+
+The reference email sorter exposed function names for domain extraction/classification, MX/NS lookup, OWA/Exchange probing, a concurrent worker pipeline, pause/resume/stop, category-based writers and SQLite caching. Its embedded version label was 0.1.4.7. Those observations guide feature discovery only; they do not authorize copying source, assets, provider lists or proprietary implementation.
+
+The second reference upload is an NSIS installer. Its compressed application payload has not been unpacked in this design document, so no claims are made here about the installed application's internal features or behavior.
+
 ## Local data model (initial)
 
 - `contacts`: normalized email, display fields, status and timestamps.
@@ -60,6 +75,7 @@ Store timestamps in UTC. Use migrations from the beginning. Index normalized ema
 - If future integrations need secrets, use Windows-protected credential storage rather than plaintext SQLite.
 - Provide explicit delete/export controls and document retention behavior.
 - Rate-limit DNS/network operations and respect provider policies.
+- Do not attempt SMTP recipient enumeration, password guessing, or account login as a substitute for reliable mailbox verification.
 
 ## Implementation order
 
@@ -69,7 +85,8 @@ Store timestamps in UTC. Use migrations from the beginning. Index normalized ema
 4. Domain/DNS/MX intelligence with evidence records.
 5. Verification queue and cautious result taxonomy.
 6. Contact management, filters, tags and export.
-7. Security review, test coverage, packaging and signed release process.
+7. Optional public-webmail evidence stage after privacy and abuse review.
+8. Security review, test coverage, packaging and signed release process.
 
 ## Initial acceptance criteria
 
@@ -77,5 +94,7 @@ Store timestamps in UTC. Use migrations from the beginning. Index normalized ema
 - Duplicate addresses are detected deterministically.
 - DNS/MX results are stored with timestamps and clear failure reasons.
 - UI never conflates syntax/domain validity with mailbox existence.
+- Classification reasons and source evidence are inspectable.
+- Pause/resume/cancel operations do not lose completed work or corrupt the database.
 - Export works locally and preserves user-selected fields.
 - The app can operate without a Kodecx-hosted service.
