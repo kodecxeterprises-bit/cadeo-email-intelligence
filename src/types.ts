@@ -24,3 +24,10 @@ export type ImportResult = {
   invalid: number;
   errors: string[];
 };
+export type ImportPreview = {
+  file_name: string;
+  columns: string[];
+  sample_rows: string[][];
+  total_rows: number;
+  has_header: boolean;
+};
