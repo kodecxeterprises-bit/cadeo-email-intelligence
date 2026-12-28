@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
 import {
-  Activity, ArrowDownToLine, ArrowUpFromLine, BadgeCheck, BarChart3, BookOpen,
+  Activity, ArrowDownToLine, ArrowUpFromLine, BadgeCheck,
   ChevronDown, CircleHelp, Command, Database, FileSpreadsheet, Filter, FolderOpen,
   Gauge, Globe2, LayoutDashboard, ListChecks, Mail, MoreHorizontal, Plus, Search,
   Settings2, ShieldCheck, Sparkles, Tags, Users, X
