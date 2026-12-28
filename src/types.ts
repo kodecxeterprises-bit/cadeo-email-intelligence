@@ -25,6 +25,7 @@ export type ImportResult = {
   errors: string[];
 };
 export type ImportPreview = {
+  path: string;
   file_name: string;
   columns: string[];
   sample_rows: string[][];
