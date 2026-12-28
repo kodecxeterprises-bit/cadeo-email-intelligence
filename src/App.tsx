@@ -64,9 +64,7 @@ export default function App() {
     if (!preview || !isTauri) return;
     setBusy(true); setNotice("");
     try {
-      const selected = await open({ multiple: false, filters: [{ name: "Contact lists", extensions: ["csv", "txt"] }] });
-      if (!selected || Array.isArray(selected)) return;
-      const result = await invoke<ImportResult>("import_contacts_csv", { path: selected });
+      const result = await invoke<ImportResult>("import_contacts_csv", { path: preview.path });
       setLastImport(result);
       setNotice("Import complete: " + result.imported + " added, " + result.duplicates + " duplicates, " + result.invalid + " invalid.");
       setPreview(null); await refresh(); setActive("Overview");
