@@ -1,4 +1,4 @@
-use chrono::{DateTime, Utc};
+use chrono::Utc;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::Serialize;
 use std::{fs, path::PathBuf, sync::Mutex};
@@ -96,7 +96,8 @@ fn import_contacts_csv(path: String, db: State<'_, AppDb>) -> Result<ImportResul
     let metadata = fs::metadata(&path).map_err(|e| format!("Cannot access selected file: {e}"))?;
     if metadata.len() > 50 * 1024 * 1024 { return Err("File exceeds the 50 MiB import limit.".into()); }
     let file = fs::File::open(&path).map_err(|e| e.to_string())?;
-    let mut reader = csv::ReaderBuilder::new().flexible(true).trim(csv::Trim::All).from_reader(file);
+    let is_txt = PathBuf::from(&path).extension().and_then(|s| s.to_str()).map(|s| s.eq_ignore_ascii_case("txt")).unwrap_or(false);
+    let mut reader = csv::ReaderBuilder::new().has_headers(!is_txt).flexible(true).trim(csv::Trim::All).from_reader(file);
     let headers = reader.headers().map_err(|e| format!("Could not read CSV header: {e}"))?.clone();
     let email_index = find_email(&headers).unwrap_or(0);
     let name_index = headers.iter().position(|h| matches!(h.trim().to_ascii_lowercase().as_str(), "name" | "full name" | "contact name"));
