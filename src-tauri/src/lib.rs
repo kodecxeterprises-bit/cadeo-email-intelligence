@@ -39,6 +39,7 @@ struct ImportResult {
 
 #[derive(Serialize)]
 struct ImportPreview {
+    path: String,
     file_name: String,
     columns: Vec<String>,
     sample_rows: Vec<Vec<String>>,
@@ -125,7 +126,7 @@ fn preview_import_file(path: String) -> Result<ImportPreview, String> {
         else { (0..width).map(|i| format!("Column {}", i + 1)).collect() };
     if has_header && !sample_rows.is_empty() { sample_rows.remove(0); }
     let source_name = PathBuf::from(&path).file_name().and_then(|n| n.to_str()).unwrap_or("import.csv").to_string();
-    Ok(ImportPreview { file_name: source_name, columns, sample_rows: sample_rows.into_iter().take(5).collect(), total_rows: total_rows.saturating_sub(usize::from(has_header)), has_header })
+    Ok(ImportPreview { path: path.clone(), file_name: source_name, columns, sample_rows: sample_rows.into_iter().take(5).collect(), total_rows: total_rows.saturating_sub(usize::from(has_header)), has_header })
 }
 
 #[tauri::command]
