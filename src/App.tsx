@@ -5,7 +5,7 @@ import {
   Activity, ArrowDownToLine, ArrowUpFromLine, BadgeCheck,
   ChevronDown, CircleHelp, Command, Database, FileSpreadsheet, Filter, FolderOpen,
   Gauge, Globe2, LayoutDashboard, ListChecks, Mail, MoreHorizontal, Plus, Search,
-  Settings2, ShieldCheck, Sparkles, Tags, Users, X
+  Settings2, ShieldCheck, Sparkles, Users, X
 } from "lucide-react";
 import type { Contact, DashboardStats, ImportResult } from "./types";
 
