@@ -7,7 +7,7 @@ import {
   Gauge, Globe2, LayoutDashboard, ListChecks, Mail, MoreHorizontal, Plus, Search,
   Settings2, ShieldCheck, Sparkles, Users, X
 } from "lucide-react";
-import type { Contact, DashboardStats, ImportResult } from "./types";
+import type { Contact, DashboardStats, ImportPreview, ImportResult } from "./types";
 
 type NavItem = "Overview" | "Contacts" | "Import center" | "Domain intelligence" | "Verification" | "Exports" | "Activity log" | "Settings";
 
@@ -32,6 +32,7 @@ export default function App() {
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
   const [lastImport, setLastImport] = useState<ImportResult | null>(null);
+  const [preview, setPreview] = useState<ImportPreview | null>(null);
 
   async function refresh() {
     if (!isTauri) return;
@@ -45,17 +46,31 @@ export default function App() {
   }
   useEffect(() => { void refresh(); }, []);
 
+
   async function importFile() {
-    if (!isTauri) { setNotice("Run the desktop build to import local files."); return; }
+    if (!isTauri) { setNotice("Run the desktop build to preview and import local files."); return; }
     const selected = await open({ multiple: false, filters: [{ name: "Contact lists", extensions: ["csv", "txt"] }] });
     if (!selected || Array.isArray(selected)) return;
+    setBusy(true); setNotice(""); setPreview(null);
+    try {
+      const result = await invoke<ImportPreview>("preview_import_file", { path: selected });
+      setPreview(result);
+      setActive("Import center");
+    } catch (e) { setNotice("Could not preview file: " + String(e)); }
+    finally { setBusy(false); }
+  }
+
+  async function confirmImport() {
+    if (!preview || !isTauri) return;
     setBusy(true); setNotice("");
     try {
+      const selected = await open({ multiple: false, filters: [{ name: "Contact lists", extensions: ["csv", "txt"] }] });
+      if (!selected || Array.isArray(selected)) return;
       const result = await invoke<ImportResult>("import_contacts_csv", { path: selected });
       setLastImport(result);
-      setNotice(`Import complete: ${result.imported} added, ${result.duplicates} duplicates, ${result.invalid} invalid.`);
-      await refresh();
-    } catch (e) { setNotice(`Import failed: ${String(e)}`); }
+      setNotice("Import complete: " + result.imported + " added, " + result.duplicates + " duplicates, " + result.invalid + " invalid.");
+      setPreview(null); await refresh(); setActive("Overview");
+    } catch (e) { setNotice("Import failed: " + String(e)); }
     finally { setBusy(false); }
   }
 
@@ -94,7 +109,7 @@ export default function App() {
             </section>
           </div>
           <section className="panel workflow-panel"><div className="panel-head"><div><h2>Intelligence workflow</h2><p>Each stage adds evidence — not assumptions.</p></div><span className="workflow-tag"><BadgeCheck size={14}/> EVIDENCE FIRST</span></div><div className="workflow-steps"><WorkflowStep number="01" icon={Mail} title="Import" desc="Bring in your contact data" state="ready"/><div className="step-line"/><WorkflowStep number="02" icon={ListChecks} title="Normalize" desc="Clean up and deduplicate" state="next"/><div className="step-line"/><WorkflowStep number="03" icon={Globe2} title="Domain checks" desc="DNS and MX observations" state="next"/><div className="step-line"/><WorkflowStep number="04" icon={ShieldCheck} title="Review evidence" desc="Understand what is known" state="next"/></div></section>
-        </> : active === "Contacts" ? <section className="panel contacts-panel"><div className="panel-head"><div><h2>Contact directory</h2><p>{stats.total_contacts.toLocaleString()} records stored locally</p></div><div className="table-actions"><div className="search-box"><Search size={16}/><input value={search} onChange={e => setSearch(e.target.value)} placeholder="Search email addresses…"/></div><button className="filter-btn"><Filter size={16}/> Filter</button></div></div>{filtered.length ? <ContactTable contacts={filtered}/> : <EmptyState onImport={importFile}/>}</section> : <section className="panel coming-panel"><div className="coming-icon"><Database size={25}/></div><div className="eyebrow">MODULE FOUNDATION</div><h2>{active} is up next</h2><p>{pageDescription(active)} This module will build on the same local database and evidence model.</p><div className="coming-actions"><button className="primary-btn" onClick={() => setActive("Import center")}><FolderOpen size={16}/> Go to import center</button><button className="secondary-btn" onClick={() => setActive("Overview")}>Back to overview</button></div></section>}
+        </> : active === "Import center" ? <section className="panel import-center"><div className="panel-head"><div><h2>Import preview</h2><p>Inspect your local file before adding records.</p></div><span className="workflow-tag">LOCAL FILE</span></div>{preview ? <><div className="import-summary"><div><small>FILE</small><b>{preview.file_name}</b></div><div><small>ROWS DETECTED</small><b>{preview.total_rows.toLocaleString()}</b></div><div><small>HEADER ROW</small><b>{preview.has_header ? "Detected" : "Not detected"}</b></div></div><div className="preview-table"><table><thead><tr>{preview.columns.map((column,i)=><th key={i}>{column || ("COLUMN " + (i+1))}</th>)}</tr></thead><tbody>{preview.sample_rows.map((row,i)=><tr key={i}>{preview.columns.map((_,j)=><td key={j}>{row[j] || "—"}</td>)}</tr>)}</tbody></table></div><p className="preview-note">Showing up to five sample rows. Your original file remains on this device.</p><div className="coming-actions"><button className="primary-btn" onClick={confirmImport} disabled={busy}><ArrowUpFromLine size={15}/>{busy ? "Importing…" : "Confirm import"}</button><button className="secondary-btn" onClick={() => setPreview(null)}>Choose another file</button></div></> : <div className="empty-state"><div className="empty-art"><FileSpreadsheet size={25}/><span><Plus size={13}/></span></div><h3>Ready for your contact list?</h3><p>Select a CSV or TXT file to inspect its columns and sample rows before importing.</p><button className="primary-btn" onClick={importFile} disabled={busy}><FolderOpen size={15}/> Choose a file</button></div>}</section> : active === "Contacts" ? <section className="panel contacts-panel"><div className="panel-head"><div><h2>Contact directory</h2><p>{stats.total_contacts.toLocaleString()} records stored locally</p></div><div className="table-actions"><div className="search-box"><Search size={16}/><input value={search} onChange={e => setSearch(e.target.value)} placeholder="Search email addresses…"/></div><button className="filter-btn"><Filter size={16}/> Filter</button></div></div>{filtered.length ? <ContactTable contacts={filtered}/> : <EmptyState onImport={importFile}/>}</section> : <section className="panel coming-panel"><div className="coming-icon"><Database size={25}/></div><div className="eyebrow">MODULE FOUNDATION</div><h2>{active} is up next</h2><p>{pageDescription(active)} This module will build on the same local database and evidence model.</p><div className="coming-actions"><button className="primary-btn" onClick={() => setActive("Import center")}><FolderOpen size={16}/> Go to import center</button><button className="secondary-btn" onClick={() => setActive("Overview")}>Back to overview</button></div></section>}
         {lastImport && <div className="import-footnote">Last import · {lastImport.rows_seen} rows scanned · {lastImport.imported} added · {lastImport.duplicates} duplicates · {lastImport.invalid} invalid</div>}
         <footer className="page-footer"><span>CADEO EMAIL INTELLIGENCE <b>·</b> VERSION 0.1.0</span><span><ShieldCheck size={13}/> LOCAL-FIRST BY DESIGN</span></footer>
       </div>
