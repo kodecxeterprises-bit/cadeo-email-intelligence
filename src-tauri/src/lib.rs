@@ -37,6 +37,15 @@ struct ImportResult {
     errors: Vec<String>,
 }
 
+#[derive(Serialize)]
+struct ImportPreview {
+    file_name: String,
+    columns: Vec<String>,
+    sample_rows: Vec<Vec<String>>,
+    total_rows: usize,
+    has_header: bool,
+}
+
 fn db_path(app: &tauri::AppHandle) -> Result<PathBuf, String> {
     let dir = app.path().app_data_dir().map_err(|e| e.to_string())?;
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
@@ -89,6 +98,34 @@ fn list_contacts(limit: Option<i64>, db: State<'_, AppDb>) -> Result<Vec<Contact
         display_name: r.get(4)?, company: r.get(5)?, status: r.get(6)?, created_at: r.get(7)?
     })).map_err(|e| e.to_string())?;
     rows.collect::<Result<Vec<_>,_>>().map_err(|e| e.to_string())
+}
+
+
+#[tauri::command]
+fn preview_import_file(path: String) -> Result<ImportPreview, String> {
+    let metadata = fs::metadata(&path).map_err(|e| format!("Cannot access selected file: {e}"))?;
+    if metadata.len() > 50 * 1024 * 1024 { return Err("File exceeds the 50 MiB import limit.".into()); }
+    let file = fs::File::open(&path).map_err(|e| e.to_string())?;
+    let mut reader = csv::ReaderBuilder::new().has_headers(false).flexible(true).trim(csv::Trim::All).from_reader(file);
+    let mut first: Option<csv::StringRecord> = None;
+    let mut sample_rows = Vec::new();
+    let mut total_rows = 0usize;
+    let mut width = 0usize;
+    for item in reader.records() {
+        let row = item.map_err(|e| format!("Could not parse import file: {e}"))?;
+        if first.is_none() { first = Some(row.clone()); }
+        width = width.max(row.len());
+        total_rows += 1;
+        if sample_rows.len() < 6 { sample_rows.push(row.iter().map(str::to_string).collect()); }
+        if total_rows > 500_000 { return Err("Import exceeds the 500,000-row safety limit.".into()); }
+    }
+    let first = first.unwrap_or_default();
+    let has_header = find_email(&first).is_some();
+    let columns = if has_header { first.iter().map(str::to_string).collect() }
+        else { (0..width).map(|i| format!("Column {}", i + 1)).collect() };
+    if has_header && !sample_rows.is_empty() { sample_rows.remove(0); }
+    let source_name = PathBuf::from(&path).file_name().and_then(|n| n.to_str()).unwrap_or("import.csv").to_string();
+    Ok(ImportPreview { file_name: source_name, columns, sample_rows: sample_rows.into_iter().take(5).collect(), total_rows: total_rows.saturating_sub(usize::from(has_header)), has_header })
 }
 
 #[tauri::command]
@@ -166,7 +203,7 @@ pub fn run() {
             app.manage(AppDb(Mutex::new(conn)));
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![get_dashboard_stats, list_contacts, import_contacts_csv])
+        .invoke_handler(tauri::generate_handler![get_dashboard_stats, list_contacts, preview_import_file, import_contacts_csv])
         .run(tauri::generate_context!())
         .expect("error while running Cadeo Email Intelligence");
 }
