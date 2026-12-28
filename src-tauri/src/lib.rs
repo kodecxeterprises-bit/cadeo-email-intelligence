@@ -52,7 +52,7 @@ fn open_db(path: &PathBuf) -> Result<Connection, String> {
 }
 
 fn normalize_email(raw: &str) -> Option<(String, String)> {
-    let value = raw.trim().trim_matches(['<', '>']).to_string();
+    let value = raw.trim().trim_matches(|c| c == '<' || c == '>').to_string();
     if value.len() > 320 || value.chars().any(char::is_whitespace) { return None; }
     let mut parts = value.split('@');
     let local = parts.next()?;
@@ -147,4 +147,28 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![get_dashboard_stats, list_contacts, import_contacts_csv])
         .run(tauri::generate_context!())
         .expect("error while running Cadeo Email Intelligence");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::normalize_email;
+
+    #[test]
+    fn normalizes_email_and_domain_case() {
+        let (normalized, domain) = normalize_email("  Jane.Doe@Example.COM  ").unwrap();
+        assert_eq!(normalized, "jane.doe@example.com");
+        assert_eq!(domain, "example.com");
+    }
+
+    #[test]
+    fn rejects_malformed_addresses() {
+        for value in ["", "missing-at.example.com", "a@@example.com", "a..b@example.com", "a@-bad.example"] {
+            assert!(normalize_email(value).is_none(), "accepted {value}");
+        }
+    }
+
+    #[test]
+    fn accepts_wrapped_address() {
+        assert_eq!(normalize_email("<team@example.org>").unwrap().0, "team@example.org");
+    }
 }
