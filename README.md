@@ -1,42 +1,32 @@
 # Cadeo Email Intelligence
 
-A Windows desktop application for **Cadeo Resources**, designed around local-first processing and transparent, evidence-based email data workflows.
+A Windows desktop application for **Cadeo Resources**, developed and maintained by Kodecx Enterprises.
 
-Repository ownership by Kodecx Enterprises is for development and maintenance; the product is intended for Cadeo Resources.
+**Status:** Initial working application foundation committed; feature development is underway.
 
-## Product principles
+## Implemented in 0.1.0 foundation
+- Tauri 2 desktop shell with React and TypeScript UI.
+- Local SQLite database initialized in the Windows application data directory.
+- CSV import with header detection, email normalization, duplicate detection, bounded file/row sizes, provenance, and an audit event.
+- Overview dashboard and local contact directory.
+- Initial schema for domain intelligence, verification evidence, tags, and settings.
+- Windows GitHub Actions CI for frontend build and Rust compilation checks.
 
-- Local-first processing; no cloud upload required for routine workflows.
-- Clear provenance for imported or discovered contact data.
-- Consent-aware, lawful collection and responsible use.
-- Separate verification stages and communicate uncertainty honestly.
-- No credential harvesting, spam-enabling evasion, or deceptive deliverability claims.
-- User control over local data, retention, export, and deletion.
+## Run locally
+Requirements: Node.js 22+, Rust stable, and the Windows build prerequisites documented by Tauri.
 
-## Planned capabilities
+```bash
+npm install
+npm run tauri dev
+```
 
-- Import, normalize, validate, and deduplicate contact records.
-- Domain and DNS/MX intelligence.
-- Provider and webmail classification where evidence supports it.
-- Cautious mailbox-verification workflows that distinguish domain/server checks from proof that a mailbox exists.
-- Contact organization, filtering, and CSV/XLSX/TXT export.
-- Local settings, audit history, and secure local data storage.
+Build Windows installers:
 
-## Proposed implementation direction
+```bash
+npm run tauri build
+```
 
-Initial architecture proposal: Tauri 2, React, TypeScript, Rust, and SQLite. The stack and packaging details will be finalized during architecture review before implementation.
+## Data and verification principles
+Routine workflows are local-first. Imported contacts are not uploaded. Syntax validation is not domain verification; DNS/MX evidence is not mailbox existence. The app records what each stage actually establishes.
 
-## Project structure (planned)
-
-- src/ — React user interface
-- src-tauri/ — Rust desktop shell and local services
-- docs/ — architecture, threat model, and product requirements
-- tests/ — unit, integration, and end-to-end tests
-
-## Related forensic workspace
-
-See [Cadeo Forensics](https://github.com/kodecxeterprises-bit/cadeo-forensics) for authorized static analysis of reference executables. This product will be implemented independently; analysis artifacts are not treated as recovered original source code.
-
-## Status
-
-Repository bootstrap only. No executable samples or proprietary third-party assets are included.
+See [architecture](docs/ARCHITECTURE.md) and [initial threat model](docs/THREAT-MODEL.md).
