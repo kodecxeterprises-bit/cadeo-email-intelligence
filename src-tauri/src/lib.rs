@@ -130,7 +130,7 @@ fn preview_import_file(path: String) -> Result<ImportPreview, String> {
 }
 
 #[tauri::command]
-fn import_contacts_csv(path: String, db: State<'_, AppDb>) -> Result<ImportResult, String> {
+fn import_contacts_csv(path: String, email_column: usize, name_column: Option<usize>, company_column: Option<usize>, has_header: bool, db: State<'_, AppDb>) -> Result<ImportResult, String> {
     use csv::StringRecord;
 
     let metadata = fs::metadata(&path).map_err(|e| format!("Cannot access selected file: {e}"))?;
@@ -147,12 +147,12 @@ fn import_contacts_csv(path: String, db: State<'_, AppDb>) -> Result<ImportResul
     // files never lose their first contact.
     let records = reader.records().collect::<Vec<_>>();
     let first = records.first().and_then(|r| r.as_ref().ok()).cloned();
-    let header_email = first.as_ref().and_then(find_email);
-    let has_header = header_email.is_some();
-    let headers = if has_header { first.clone().unwrap_or_default() } else { StringRecord::new() };
-    let email_index = header_email.unwrap_or(0);
-    let name_index = headers.iter().position(|h| matches!(h.trim().to_ascii_lowercase().as_str(), "name" | "full name" | "contact name"));
-    let company_index = headers.iter().position(|h| matches!(h.trim().to_ascii_lowercase().as_str(), "company" | "organization" | "organisation"));
+    let width = first.as_ref().map(|r| r.len()).unwrap_or(0);
+    if width == 0 { return Err("The selected file contains no columns.".into()); }
+    if email_column >= width || name_column.is_some_and(|i| i >= width) || company_column.is_some_and(|i| i >= width) {
+        return Err("A selected column is outside the file's available columns.".into());
+    }
+    let email_index = email_column;
     let batch_id = Uuid::new_v4().to_string();
     let source_name = PathBuf::from(&path).file_name().and_then(|n| n.to_str()).unwrap_or("import.csv").to_string();
     let mut conn = db.0.lock().map_err(|e| e.to_string())?;
@@ -174,8 +174,8 @@ fn import_contacts_csv(path: String, db: State<'_, AppDb>) -> Result<ImportResul
             if result.errors.len() < 20 { result.errors.push(format!("Row {}: invalid email value", index + 1)); }
             continue;
         };
-        let display_name = name_index.and_then(|i| record.get(i)).filter(|s| !s.is_empty()).map(str::to_string);
-        let company = company_index.and_then(|i| record.get(i)).filter(|s| !s.is_empty()).map(str::to_string);
+        let display_name = name_column.and_then(|i| record.get(i)).filter(|s| !s.is_empty()).map(str::to_string);
+        let company = company_column.and_then(|i| record.get(i)).filter(|s| !s.is_empty()).map(str::to_string);
         let exists: Option<i64> = tx.query_row("SELECT id FROM contacts WHERE normalized_email=?1", params![normalized], |r| r.get(0)).optional().map_err(|e| e.to_string())?;
         if exists.is_some() { result.duplicates += 1; continue; }
         tx.execute("INSERT INTO contacts(email,normalized_email,domain,display_name,company,status,created_at,updated_at) VALUES(?1,?2,?3,?4,?5,'pending',?6,?6)",
@@ -191,7 +191,6 @@ fn import_contacts_csv(path: String, db: State<'_, AppDb>) -> Result<ImportResul
     tx.execute("INSERT INTO audit_events(event_type,summary,created_at) VALUES('import_completed',?1,?2)",
         params![format!("Imported {} contacts from {}", result.imported, source_name), Utc::now().to_rfc3339()]).map_err(|e| e.to_string())?;
     tx.commit().map_err(|e| e.to_string())?;
-    let _ = is_txt; // TXT is intentionally treated as one email per line.
     Ok(result)
 }
 
