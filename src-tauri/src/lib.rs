@@ -360,6 +360,83 @@ fn list_verification_runs(limit: Option<i64>, db: State<'_, AppDb>) -> Result<Ve
     rows.collect::<Result<Vec<_>,_>>().map_err(|e|e.to_string())
 }
 
+
+#[derive(Serialize)]
+struct DnsIntelligenceReport {
+    domain: String, aaaa_addresses: Vec<String>, mx_records: Vec<String>, ns_records: Vec<String>,
+    spf_records: Vec<String>, dmarc_records: Vec<String>, provider: String,
+    checked_at: String, notes: Vec<String>
+}
+
+#[tauri::command]
+fn inspect_domain_full(domain: String, db: State<'_, AppDb>) -> Result<DnsIntelligenceReport, String> {
+    use hickory_resolver::Resolver;
+    let domain=domain.trim().trim_start_matches('@').trim_end_matches('.').to_ascii_lowercase();
+    if domain.is_empty() || domain.len()>253 || !domain.contains('.') || !domain.split('.').all(|l| !l.is_empty() && l.len()<=63 && !l.starts_with('-') && !l.ends_with('-') && l.chars().all(|c|c.is_ascii_alphanumeric()||c=='-')) { return Err("Enter a valid domain name.".into()); }
+    let resolver=Resolver::from_system_conf().map_err(|e|format!("Could not initialize the system DNS resolver: {e}"))?;
+    let addresses=resolver.lookup_ip(domain.as_str()).map(|r|r.iter().map(|ip|ip.to_string()).collect::<Vec<_>>()).unwrap_or_default();
+    let mx=resolver.mx_lookup(domain.as_str()).map(|r|r.iter().map(|x|format!("{} {}",x.preference(),x.exchange().to_utf8())).collect::<Vec<_>>()).unwrap_or_default();
+    let ns=resolver.ns_lookup(domain.as_str()).map(|r|r.iter().map(|x|x.to_utf8()).collect::<Vec<_>>()).unwrap_or_default();
+    let txt=resolver.txt_lookup(domain.as_str()).map(|r|r.iter().flat_map(|x|x.txt_data().iter().map(|b|String::from_utf8_lossy(b).to_string())).collect::<Vec<_>>()).unwrap_or_default();
+    let spf=txt.iter().filter(|x|x.to_ascii_lowercase().starts_with("v=spf1")).cloned().collect::<Vec<_>>();
+    let dmarc_name=format!("_dmarc.{}",domain);
+    let dmarc=resolver.txt_lookup(dmarc_name.as_str()).map(|r|r.iter().flat_map(|x|x.txt_data().iter().map(|b|String::from_utf8_lossy(b).to_string())).filter(|x|x.to_ascii_lowercase().starts_with("v=dmarc1")).collect::<Vec<_>>()).unwrap_or_default();
+    let mx_text=mx.join(" ").to_ascii_lowercase();
+    let provider=if mx_text.contains("google")||mx_text.contains("googlemail") {"Google Workspace / Gmail"} else if mx_text.contains("outlook")||mx_text.contains("protection.outlook")||mx_text.contains("microsoft") {"Microsoft 365"} else if mx_text.contains("zoho") {"Zoho Mail"} else if mx_text.contains("proofpoint") {"Proofpoint"} else if mx_text.contains("mimecast") {"Mimecast"} else if mx.is_empty() {"No MX records observed"} else {"Other / unclassified MX provider"}.to_string();
+    let mut notes=Vec::new();
+    if mx.is_empty(){notes.push("No MX records were returned. This does not prove that individual mailboxes are absent.".into());}
+    if spf.is_empty(){notes.push("No SPF TXT record was detected at the domain apex.".into());}
+    if dmarc.is_empty(){notes.push("No DMARC TXT record was detected at _dmarc.".into());}
+    notes.push("DNS records indicate domain mail configuration only; they do not establish mailbox existence or deliverability.".into());
+    let checked_at=Utc::now().to_rfc3339();
+    let evidence=serde_json::json!({"addresses":addresses,"mx":mx,"ns":ns,"spf":spf,"dmarc":dmarc,"provider":provider});
+    let conn=db.0.lock().map_err(|e|e.to_string())?;
+    conn.execute("INSERT INTO domain_observations(domain,lookup_type,outcome,evidence_json,reason,observed_at) VALUES(?1,'full_dns','completed',?2,NULL,?3)",params![domain,evidence.to_string(),checked_at]).map_err(|e|e.to_string())?;
+    conn.execute("INSERT INTO audit_events(event_type,summary,created_at) VALUES('domain_dns_inspected',?1,?2)",params![format!("Collected DNS intelligence for {}",domain),checked_at]).map_err(|e|e.to_string())?;
+    Ok(DnsIntelligenceReport{domain,aaaa_addresses:addresses,mx_records:mx,ns_records:ns,spf_records:spf,dmarc_records:dmarc,provider,checked_at,notes})
+}
+
+#[derive(Serialize)]
+struct VerificationJobProgress { run_id:String, status:String, total:usize, processed:usize, syntax_valid:usize, syntax_invalid:usize }
+
+#[tauri::command]
+fn create_verification_job(db:State<'_,AppDb>)->Result<VerificationJobProgress,String>{
+    let id=Uuid::new_v4().to_string(); let now=Utc::now().to_rfc3339(); let mut conn=db.0.lock().map_err(|e|e.to_string())?;
+    let total:i64=conn.query_row("SELECT COUNT(*) FROM contacts",[],|r|r.get(0)).map_err(|e|e.to_string())?;
+    conn.execute("INSERT INTO verification_runs(id,method,status,started_at,configuration_json) VALUES(?1,'syntax_batch','queued',?2,'{\\"stage\\":\\"syntax\\",\\"batch_size\\":200}')",params![id,now]).map_err(|e|e.to_string())?;
+    Ok(VerificationJobProgress{run_id:id,status:"queued".into(),total:total as usize,processed:0,syntax_valid:0,syntax_invalid:0})
+}
+
+#[tauri::command]
+fn control_verification_job(run_id:String,action:String,db:State<'_,AppDb>)->Result<String,String>{
+    if !["pause","resume","cancel"].contains(&action.as_str()){return Err("Unsupported job action.".into());}
+    let status=match action.as_str(){"pause"=>"paused","resume"=>"running",_=>"cancelled"};
+    let conn=db.0.lock().map_err(|e|e.to_string())?;
+    let changed=conn.execute("UPDATE verification_runs SET status=?1 WHERE id=?2 AND status IN ('queued','running','paused')",params![status,run_id]).map_err(|e|e.to_string())?;
+    if changed==0{return Err("Job not found or already finished.".into());} Ok(status.into())
+}
+
+#[tauri::command]
+fn process_verification_job_batch(run_id:String,db:State<'_,AppDb>)->Result<VerificationJobProgress,String>{
+    let mut conn=db.0.lock().map_err(|e|e.to_string())?;
+    let status:String=conn.query_row("SELECT status FROM verification_runs WHERE id=?1",params![run_id],|r|r.get(0)).map_err(|e|e.to_string())?;
+    let total:i64=conn.query_row("SELECT COUNT(*) FROM contacts",[],|r|r.get(0)).map_err(|e|e.to_string())?;
+    if status=="paused"||status=="cancelled"||status=="completed"{let (processed,valid,invalid)=job_counts(&conn,&run_id)?;return Ok(VerificationJobProgress{run_id,status,total:total as usize,processed,syntax_valid:valid,syntax_invalid:invalid});}
+    conn.execute("UPDATE verification_runs SET status='running' WHERE id=?1",params![run_id]).map_err(|e|e.to_string())?;
+    let contacts={let mut stmt=conn.prepare("SELECT c.id,c.email FROM contacts c WHERE NOT EXISTS(SELECT 1 FROM verification_results v WHERE v.run_id=?1 AND v.contact_id=c.id) ORDER BY c.id LIMIT 200").map_err(|e|e.to_string())?;let rows=stmt.query_map(params![run_id],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,String>(1)?))).map_err(|e|e.to_string())?;rows.collect::<Result<Vec<_>,_>>().map_err(|e|e.to_string())?};
+    let tx=conn.transaction().map_err(|e|e.to_string())?;
+    for (id,email) in contacts {let valid=normalize_email(&email).is_some();tx.execute("INSERT INTO verification_results(contact_id,run_id,stage,outcome,reason,evidence_json,observed_at) VALUES(?1,?2,'syntax',?3,?4,'{\\"method\\":\\"local_parser\\"}',?5)",params![id,run_id,if valid{"syntax_valid"}else{"syntax_invalid"},if valid{"Passed local syntax; mailbox not tested."}else{"Failed local syntax; no network lookup."},Utc::now().to_rfc3339()]).map_err(|e|e.to_string())?;}
+    let remaining:i64=tx.query_row("SELECT COUNT(*) FROM contacts c WHERE NOT EXISTS(SELECT 1 FROM verification_results v WHERE v.run_id=?1 AND v.contact_id=c.id)",params![run_id],|r|r.get(0)).map_err(|e|e.to_string())?;
+    if remaining==0 {tx.execute("UPDATE verification_runs SET status='completed',completed_at=?2 WHERE id=?1",params![run_id,Utc::now().to_rfc3339()]).map_err(|e|e.to_string())?;}
+    tx.commit().map_err(|e|e.to_string())?;
+    let (processed,valid,invalid)=job_counts(&conn,&run_id)?;
+    let current:String=conn.query_row("SELECT status FROM verification_runs WHERE id=?1",params![run_id],|r|r.get(0)).map_err(|e|e.to_string())?;
+    Ok(VerificationJobProgress{run_id,status:current,total:total as usize,processed,syntax_valid:valid,syntax_invalid:invalid})
+}
+fn job_counts(conn:&Connection,run_id:&str)->Result<(usize,usize,usize),String>{
+    let (p,v,i):(i64,i64,i64)=conn.query_row("SELECT COUNT(*),SUM(CASE WHEN outcome='syntax_valid' THEN 1 ELSE 0 END),SUM(CASE WHEN outcome='syntax_invalid' THEN 1 ELSE 0 END) FROM verification_results WHERE run_id=?1",params![run_id],|r|Ok((r.get(0)?,r.get::<_,Option<i64>>(1)?.unwrap_or(0),r.get::<_,Option<i64>>(2)?.unwrap_or(0)))).map_err(|e|e.to_string())?;Ok((p as usize,v as usize,i as usize))
+}
+
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
@@ -369,7 +446,7 @@ pub fn run() {
             app.manage(AppDb(Mutex::new(conn)));
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![get_dashboard_stats, list_contacts, preview_import_file, import_contacts_csv, search_contacts, update_contact_status, delete_contact, inspect_domain, verify_email_syntax, export_contacts_csv, run_bulk_syntax_verification, list_verification_runs])
+        .invoke_handler(tauri::generate_handler![get_dashboard_stats, list_contacts, preview_import_file, import_contacts_csv, search_contacts, update_contact_status, delete_contact, inspect_domain, verify_email_syntax, export_contacts_csv, run_bulk_syntax_verification, list_verification_runs, inspect_domain_full, create_verification_job, control_verification_job, process_verification_job_batch])
         .run(tauri::generate_context!())
         .expect("error while running Cadeo Email Intelligence");
 }
