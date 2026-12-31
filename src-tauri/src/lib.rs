@@ -328,6 +328,38 @@ fn export_contacts_csv(path: String, query: Option<String>, status: Option<Strin
     Ok(contacts.len())
 }
 
+
+#[derive(Serialize)]
+struct VerificationJobReport { run_id: String, status: String, checked: usize, syntax_valid: usize, syntax_invalid: usize, completed_at: String }
+
+#[tauri::command]
+fn run_bulk_syntax_verification(db: State<'_, AppDb>) -> Result<VerificationJobReport, String> {
+    let run_id = Uuid::new_v4().to_string();
+    let started_at = Utc::now().to_rfc3339();
+    let mut conn = db.0.lock().map_err(|e| e.to_string())?;
+    conn.execute("INSERT INTO verification_runs(id,method,status,started_at,configuration_json) VALUES(?1,'syntax_only','running',?2,'{\\"scope\\":\\"all_contacts\\",\\"stage\\":\\"syntax\\"}')", params![run_id, started_at]).map_err(|e| e.to_string())?;
+    let contacts = { let mut stmt = conn.prepare("SELECT id,email FROM contacts ORDER BY id").map_err(|e| e.to_string())?; let rows = stmt.query_map([], |r| Ok((r.get::<_,i64>(0)?,r.get::<_,String>(1)?))).map_err(|e| e.to_string())?; rows.collect::<Result<Vec<_>,_>>().map_err(|e| e.to_string())? };
+    let tx = conn.transaction().map_err(|e| e.to_string())?;
+    let mut valid=0usize; let mut invalid=0usize;
+    for (contact_id,email) in &contacts {
+        let (outcome,reason)=if normalize_email(email).is_some(){valid+=1;("syntax_valid","Passed local email syntax checks; mailbox existence was not tested.")}else{invalid+=1;("syntax_invalid","Failed local email syntax checks; no network lookup was performed.")};
+        tx.execute("INSERT INTO verification_results(contact_id,run_id,stage,outcome,reason,evidence_json,observed_at) VALUES(?1,?2,'syntax',?3,?4,'{\\"method\\":\\"local_parser\\"}',?5)",params![contact_id,run_id,outcome,reason,Utc::now().to_rfc3339()]).map_err(|e|e.to_string())?;
+    }
+    let completed_at=Utc::now().to_rfc3339();
+    tx.execute("UPDATE verification_runs SET status='completed',completed_at=?2 WHERE id=?1",params![run_id,completed_at]).map_err(|e|e.to_string())?;
+    tx.execute("INSERT INTO audit_events(event_type,summary,created_at) VALUES('verification_completed',?1,?2)",params![format!("Completed syntax-only verification for {} contacts",contacts.len()),completed_at]).map_err(|e|e.to_string())?;
+    tx.commit().map_err(|e|e.to_string())?;
+    Ok(VerificationJobReport{run_id,status:"completed".into(),checked:contacts.len(),syntax_valid:valid,syntax_invalid:invalid,completed_at})
+}
+
+#[tauri::command]
+fn list_verification_runs(limit: Option<i64>, db: State<'_, AppDb>) -> Result<Vec<serde_json::Value>, String> {
+    let conn=db.0.lock().map_err(|e|e.to_string())?;
+    let mut stmt=conn.prepare("SELECT id,method,status,started_at,completed_at FROM verification_runs ORDER BY COALESCE(completed_at,started_at) DESC LIMIT ?1").map_err(|e|e.to_string())?;
+    let rows=stmt.query_map(params![limit.unwrap_or(20).clamp(1,100)],|r|Ok(serde_json::json!({"run_id":r.get::<_,String>(0)?,"method":r.get::<_,String>(1)?,"status":r.get::<_,String>(2)?,"started_at":r.get::<_,Option<String>>(3)?,"completed_at":r.get::<_,Option<String>>(4)?}))).map_err(|e|e.to_string())?;
+    rows.collect::<Result<Vec<_>,_>>().map_err(|e|e.to_string())
+}
+
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
@@ -337,7 +369,7 @@ pub fn run() {
             app.manage(AppDb(Mutex::new(conn)));
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![get_dashboard_stats, list_contacts, preview_import_file, import_contacts_csv, search_contacts, update_contact_status, delete_contact, inspect_domain, verify_email_syntax, export_contacts_csv])
+        .invoke_handler(tauri::generate_handler![get_dashboard_stats, list_contacts, preview_import_file, import_contacts_csv, search_contacts, update_contact_status, delete_contact, inspect_domain, verify_email_syntax, export_contacts_csv, run_bulk_syntax_verification, list_verification_runs])
         .run(tauri::generate_context!())
         .expect("error while running Cadeo Email Intelligence");
 }
