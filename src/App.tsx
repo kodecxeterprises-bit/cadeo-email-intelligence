@@ -3,7 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import {
   Activity, ArrowDownToLine, ArrowUpFromLine, BadgeCheck,
-  ChevronDown, CircleHelp, Command, Database, FileSpreadsheet, Filter, FolderOpen,
+  ChevronDown, CircleHelp, Command, Database, FileSpreadsheet, FolderOpen,
   Gauge, Globe2, LayoutDashboard, ListChecks, Mail, MoreHorizontal, Plus, Search,
   Settings2, ShieldCheck, Sparkles, Users, X
 } from "lucide-react";
