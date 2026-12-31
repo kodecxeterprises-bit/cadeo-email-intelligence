@@ -36,3 +36,11 @@ npm run tauri -- build
 ```
 
 All contact data remains local unless a user explicitly initiates a future, disclosed public-source research action. There is no hidden telemetry or automatic contact-list upload.
+
+
+## Expanded intelligence implementation
+
+- DNS inspection collects A/AAAA, MX, NS, SPF and DMARC records using the operating system's configured DNS resolver and provides heuristic MX-provider classification.
+- Verification jobs are persisted in SQLite, processed in small batches, and support pause, resume and cancellation. The implemented batch stage is syntax-only; it does not test mailbox existence.
+- Import supports CSV, TXT, XLSX, XLS and XLSM workbooks (first worksheet). XLSX export is also available alongside CSV.
+- DNS and syntax findings are evidence, not proof that an individual mailbox exists or can receive mail.
