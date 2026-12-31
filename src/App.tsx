@@ -38,7 +38,7 @@ export default function App() {
   const [domainReport, setDomainReport] = useState<{domain:string;aaaa_addresses:string[];mx_records:string[];ns_records:string[];spf_records:string[];dmarc_records:string[];provider:string;checked_at:string;notes:string[]}|null>(null);
   const [verifyInput, setVerifyInput] = useState("");
   const [syntaxReport, setSyntaxReport] = useState<{ input: string; normalized_email: string | null; domain: string | null; outcome: string; explanation: string } | null>(null);
-  const [verificationJob, setVerificationJob] = useState<{run_id:string;status:string;checked:number;syntax_valid:number;syntax_invalid:number;completed_at:string}|null>(null);
+  const [verificationJob] = useState<{run_id:string;status:string;checked:number;syntax_valid:number;syntax_invalid:number;completed_at:string}|null>(null);
   const [activeJobId,setActiveJobId]=useState<string|null>(null);
   const [jobProgress,setJobProgress]=useState<{run_id:string;status:string;total:number;processed:number;syntax_valid:number;syntax_invalid:number}|null>(null);
   const [verificationRuns, setVerificationRuns] = useState<Array<{run_id:string;method:string;status:string;started_at:string|null;completed_at:string|null}>>([]);
