@@ -35,11 +35,5 @@
     "icon": [
       "icons/icon.ico"
     ]
-  },
-  "plugins": {
-    "dialog": {
-      "all": false,
-      "open": true
-    }
   }
 }
