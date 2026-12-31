@@ -58,6 +58,7 @@ fn open_db(path: &PathBuf) -> Result<Connection, String> {
     conn.pragma_update(None, "foreign_keys", "ON").map_err(|e| e.to_string())?;
     conn.pragma_update(None, "journal_mode", "WAL").map_err(|e| e.to_string())?;
     conn.execute_batch(include_str!("../migrations/0001_initial.sql")).map_err(|e| e.to_string())?;
+    conn.execute_batch(include_str!("../migrations/0002_intelligence_foundation.sql")).map_err(|e| e.to_string())?;
     Ok(conn)
 }
 
@@ -194,6 +195,139 @@ fn import_contacts_csv(path: String, email_column: usize, name_column: Option<us
     Ok(result)
 }
 
+
+#[derive(Serialize)]
+struct DomainReport {
+    domain: String,
+    resolved_ips: Vec<String>,
+    resolution_status: String,
+    checked_at: String,
+    explanation: String,
+}
+
+#[derive(Serialize)]
+struct SyntaxReport {
+    input: String,
+    normalized_email: Option<String>,
+    domain: Option<String>,
+    outcome: String,
+    explanation: String,
+}
+
+#[tauri::command]
+fn search_contacts(query: String, status: Option<String>, limit: Option<i64>, db: State<'_, AppDb>) -> Result<Vec<Contact>, String> {
+    let conn = db.0.lock().map_err(|e| e.to_string())?;
+    let needle = format!("%{}%", query.trim().to_ascii_lowercase());
+    let status_filter = status.unwrap_or_default();
+    let mut stmt = conn.prepare(
+        "SELECT id,email,normalized_email,domain,display_name,company,status,created_at
+         FROM contacts
+         WHERE (?1 = '%%' OR lower(email) LIKE ?1 OR lower(domain) LIKE ?1 OR lower(coalesce(display_name,'')) LIKE ?1 OR lower(coalesce(company,'')) LIKE ?1)
+           AND (?2 = '' OR status = ?2)
+         ORDER BY id DESC LIMIT ?3"
+    ).map_err(|e| e.to_string())?;
+    let rows = stmt.query_map(params![needle, status_filter, limit.unwrap_or(500).clamp(1, 5000)], |r| Ok(Contact {
+        id:r.get(0)?, email:r.get(1)?, normalized_email:r.get(2)?, domain:r.get(3)?,
+        display_name:r.get(4)?, company:r.get(5)?, status:r.get(6)?, created_at:r.get(7)?
+    })).map_err(|e| e.to_string())?;
+    rows.collect::<Result<Vec<_>,_>>().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn update_contact_status(contact_id: i64, status: String, db: State<'_, AppDb>) -> Result<(), String> {
+    if !["pending", "reviewed", "archived"].contains(&status.as_str()) {
+        return Err("Unsupported contact status.".into());
+    }
+    let conn = db.0.lock().map_err(|e| e.to_string())?;
+    let changed = conn.execute("UPDATE contacts SET status=?1, updated_at=?2 WHERE id=?3", params![status, Utc::now().to_rfc3339(), contact_id]).map_err(|e| e.to_string())?;
+    if changed == 0 { return Err("Contact was not found.".into()); }
+    conn.execute("INSERT INTO audit_events(event_type,summary,created_at) VALUES('contact_status_changed',?1,?2)",
+        params![format!("Updated contact #{} status to {}", contact_id, status), Utc::now().to_rfc3339()]).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+#[tauri::command]
+fn delete_contact(contact_id: i64, db: State<'_, AppDb>) -> Result<(), String> {
+    let conn = db.0.lock().map_err(|e| e.to_string())?;
+    let email: Option<String> = conn.query_row("SELECT email FROM contacts WHERE id=?1", params![contact_id], |r| r.get(0)).optional().map_err(|e| e.to_string())?;
+    let Some(email) = email else { return Err("Contact was not found.".into()); };
+    conn.execute("DELETE FROM contacts WHERE id=?1", params![contact_id]).map_err(|e| e.to_string())?;
+    conn.execute("INSERT INTO audit_events(event_type,summary,created_at) VALUES('contact_deleted',?1,?2)",
+        params![format!("Deleted contact {}", email), Utc::now().to_rfc3339()]).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+#[tauri::command]
+fn inspect_domain(domain: String, db: State<'_, AppDb>) -> Result<DomainReport, String> {
+    use std::net::ToSocketAddrs;
+    let domain = domain.trim().trim_start_matches('@').trim_end_matches('.').to_ascii_lowercase();
+    if domain.is_empty() || domain.len() > 253 || !domain.contains('.') ||
+       !domain.split('.').all(|label| !label.is_empty() && label.len() <= 63 && label.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') && !label.starts_with('-') && !label.ends_with('-')) {
+        return Err("Enter a valid domain name.".into());
+    }
+    let checked_at = Utc::now().to_rfc3339();
+    let lookup = format!("{}:443", domain).to_socket_addrs();
+    let mut ips = Vec::new();
+    let mut reason = String::new();
+    match lookup {
+        Ok(addresses) => {
+            for address in addresses {
+                let value = address.ip().to_string();
+                if !ips.contains(&value) { ips.push(value); }
+            }
+        }
+        Err(error) => reason = error.to_string(),
+    }
+    let outcome = if ips.is_empty() { "no_address_records" } else { "address_records_found" };
+    let explanation = if ips.is_empty() {
+        format!("No A/AAAA address was resolved by the system resolver. This does not establish whether the domain has mail routing. Resolver detail: {}", reason)
+    } else {
+        "The system resolver returned address records. This confirms host address resolution only; MX records and mailbox existence have not been checked.".to_string()
+    };
+    let evidence = serde_json::json!({"ips":ips,"resolver":"operating_system","scope":"A/AAAA"});
+    let conn = db.0.lock().map_err(|e| e.to_string())?;
+    conn.execute("INSERT INTO domain_observations(domain,lookup_type,outcome,evidence_json,reason,observed_at) VALUES(?1,'address',?2,?3,?4,?5)",
+        params![domain, outcome, evidence.to_string(), if reason.is_empty() { None } else { Some(reason) }, checked_at]).map_err(|e| e.to_string())?;
+    conn.execute("INSERT INTO audit_events(event_type,summary,created_at) VALUES('domain_inspected',?1,?2)",
+        params![format!("Inspected domain {}", domain), checked_at]).map_err(|e| e.to_string())?;
+    Ok(DomainReport { domain, resolved_ips:ips, resolution_status:outcome.into(), checked_at,
+        explanation })
+}
+
+#[tauri::command]
+fn verify_email_syntax(email: String) -> SyntaxReport {
+    match normalize_email(&email) {
+        Some((normalized, domain)) => SyntaxReport { input:email, normalized_email:Some(normalized), domain:Some(domain),
+            outcome:"syntax_valid".into(), explanation:"The address passed local syntax and domain-label checks. No DNS or mailbox-existence claim is made.".into() },
+        None => SyntaxReport { input:email, normalized_email:None, domain:None,
+            outcome:"syntax_invalid".into(), explanation:"The address did not pass local syntax checks.".into() }
+    }
+}
+
+#[tauri::command]
+fn export_contacts_csv(path: String, query: Option<String>, status: Option<String>, db: State<'_, AppDb>) -> Result<usize, String> {
+    let path_buf = PathBuf::from(&path);
+    if path_buf.extension().and_then(|s| s.to_str()).map(|s| !s.eq_ignore_ascii_case("csv")).unwrap_or(true) {
+        return Err("Choose a destination ending in .csv.".into());
+    }
+    let contacts = {
+        let conn = db.0.lock().map_err(|e| e.to_string())?;
+        let needle = format!("%{}%", query.unwrap_or_default().trim().to_ascii_lowercase());
+        let status_filter = status.unwrap_or_default();
+        let mut stmt = conn.prepare("SELECT email,display_name,company,domain,status,created_at FROM contacts WHERE (?1='%%' OR lower(email) LIKE ?1 OR lower(domain) LIKE ?1 OR lower(coalesce(company,'')) LIKE ?1) AND (?2='' OR status=?2) ORDER BY id").map_err(|e| e.to_string())?;
+        let rows = stmt.query_map(params![needle,status_filter], |r| Ok((r.get::<_,String>(0)?,r.get::<_,Option<String>>(1)?,r.get::<_,Option<String>>(2)?,r.get::<_,String>(3)?,r.get::<_,String>(4)?,r.get::<_,String>(5)?))).map_err(|e| e.to_string())?;
+        rows.collect::<Result<Vec<_>,_>>().map_err(|e| e.to_string())?
+    };
+    let mut writer = csv::Writer::from_path(&path_buf).map_err(|e| format!("Could not create export: {e}"))?;
+    writer.write_record(["email","name","company","domain","status","created_at"]).map_err(|e| e.to_string())?;
+    for row in &contacts { writer.write_record([row.0.as_str(),row.1.as_deref().unwrap_or(""),row.2.as_deref().unwrap_or(""),row.3.as_str(),row.4.as_str(),row.5.as_str()]).map_err(|e| e.to_string())?; }
+    writer.flush().map_err(|e| e.to_string())?;
+    let conn = db.0.lock().map_err(|e| e.to_string())?;
+    conn.execute("INSERT INTO export_history(format,filter_summary,rows_exported,created_at) VALUES('csv','Local contact export',?1,?2)", params![contacts.len() as i64,Utc::now().to_rfc3339()]).map_err(|e| e.to_string())?;
+    conn.execute("INSERT INTO audit_events(event_type,summary,created_at) VALUES('contacts_exported',?1,?2)", params![format!("Exported {} contacts to CSV",contacts.len()),Utc::now().to_rfc3339()]).map_err(|e| e.to_string())?;
+    Ok(contacts.len())
+}
+
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
@@ -203,7 +337,7 @@ pub fn run() {
             app.manage(AppDb(Mutex::new(conn)));
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![get_dashboard_stats, list_contacts, preview_import_file, import_contacts_csv])
+        .invoke_handler(tauri::generate_handler![get_dashboard_stats, list_contacts, preview_import_file, import_contacts_csv, search_contacts, update_contact_status, delete_contact, inspect_domain, verify_email_syntax, export_contacts_csv])
         .run(tauri::generate_context!())
         .expect("error while running Cadeo Email Intelligence");
 }
